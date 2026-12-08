@@ -1,0 +1,47 @@
+name: byparr-js-api
+services:
+  companion:
+    image: ghcr.io/thephaseless/byparr@sha256:c66fa161187b8fa527bfad7eefa2647ea1c553f77df68cbffd6fe83366d1787b
+    restart: unless-stopped
+    entrypoint: ["tini", "-s", "--", "/app/.venv/bin/python", "-m", "uvicorn"]
+    command: ["companion:app", "--host", "0.0.0.0", "--port", "8192", "--workers", "1", "--no-access-log"]
+    environment:
+      COMPANION_TOKEN_FILE: /run/secrets/companion_token
+      COMPANION_SESSION_TTL: "300"
+      COMPANION_MAX_SESSIONS: "2"
+      TZ: America/Lima
+    ports:
+      - "127.0.0.1:8192:8192/tcp"
+    volumes:
+      - ./companion.py:/app/companion.py:ro
+    secrets:
+      - companion_token
+    networks:
+      - default
+      - egress-proxy
+    shm_size: "1gb"
+    mem_limit: 2g
+    pids_limit: 512
+    tmpfs:
+      - /tmp:exec,mode=1777,size=1G
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:8192/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+secrets:
+  companion_token:
+    file: ${COMPANION_TOKEN_FILE:-./secrets/token}
+networks:
+  egress-proxy:
+    external: true
+    name: ${COMPANION_PROXY_NETWORK:-egress-proxy}
