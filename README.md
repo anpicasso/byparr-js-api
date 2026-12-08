@@ -1,6 +1,6 @@
 # Byparr JS API
 
-A small, authenticated session API for executing JavaScript in Byparr's browser environment. Unofficial companion to [Byparr](https://github.com/ThePhaseless/Byparr), not an upstream feature.
+A small, local session API for executing JavaScript in Byparr's browser environment. Unofficial companion to [Byparr](https://github.com/ThePhaseless/Byparr), not an upstream feature.
 
 ## Why a companion, not a fork?
 
@@ -10,13 +10,11 @@ It owns **new browser sessions**; it cannot attach to a page created by Byparr's
 
 ## Start
 
-The provided deployment requires Docker Compose and an available port 8191. The image runs as UID 1000; ensure that UID can read the secret file.
+The provided deployment requires Docker Compose and an available port 8191.
 
 ```bash
 git clone https://github.com/anpicasso/byparr-js-api.git
 cd byparr-js-api
-install -d -m 700 secrets
-(umask 077; openssl rand -hex 32 > secrets/token)
 # Create once, or reuse the existing network:
 docker network inspect egress-proxy >/dev/null 2>&1 || docker network create egress-proxy
 docker compose up -d --wait
@@ -24,7 +22,7 @@ docker compose up -d --wait
 
 Bound only to `127.0.0.1:8191`. The shared network makes an independently deployed proxy reachable; it does **not** automatically enable a proxy. Set `proxy` on session creation to opt in. No Tailscale credentials or proxy service are bundled.
 
-An external secret file can be selected with `COMPANION_TOKEN_FILE=/absolute/path/token docker compose up -d`. Never commit tokens. Do not publish this port publicly; use an authenticated SSH tunnel for remote administration.
+No API key or secret file is required. Keep the service on loopback or an access-controlled private network; do not expose it publicly.
 
 ## Images and replacing vanilla
 
@@ -36,7 +34,7 @@ The two-session limit applies only to `/js`, not upstream `/v1` concurrency. Con
 
 ## API
 
-All session routes require `Authorization: Bearer <token>`. `/js/health` is public and contains no session data. Upstream authentication behavior is unchanged: the JS token does not protect `/v1`; `/load` supports upstream `OWUI_API_KEY`. Keep the entire service private. API docs: `/docs` (upstream), `/js/docs` (sessions). There is no CORS allowance.
+Session routes require no authentication. Upstream authentication behavior is unchanged (`/load` supports upstream `OWUI_API_KEY`). API docs: `/docs` (upstream), `/js/docs` (sessions). There is no CORS allowance.
 
 - `POST /js/sessions`: open a page; optional `proxy`, `wait_for` JavaScript predicate and `timeout_ms`.
 - `POST /js/sessions/{id}/evaluate`: execute `script` with optional JSON `arg`; return `{ "result": ... }`.
@@ -46,16 +44,13 @@ Example Python client (stdlib only):
 
 ```python
 import json
-from pathlib import Path
 from urllib.request import Request, urlopen
-
-token = Path("secrets/token").read_text().strip()
 
 def call(method, path, payload=None):
     request = Request(
         "http://127.0.0.1:8191" + path,
         data=None if payload is None else json.dumps(payload).encode(),
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        headers={"Content-Type": "application/json"},
         method=method,
     )
     with urlopen(request, timeout=150) as response:
@@ -81,7 +76,7 @@ finally:
 
 Defaults: two sessions, five-minute idle TTL, one worker. Requests are serialized per session. Timed-out evaluation closes the session rather than leaving JavaScript running. Shutdown closes sessions; restarts lose them. Request bodies and returned results are bounded.
 
-**Trusted operators only. Arbitrary JavaScript is not sandboxed from the browser session or its network access.** A token holder can read page data and make requests to services reachable from the container, including through its proxy. Do not use personal logged-in profiles, mount credentials, or share this API with untrusted tenants. Loopback binding is not authentication; the bearer token remains mandatory.
+**Trusted operators only. Arbitrary JavaScript is not sandboxed from the browser session or its network access.** Anyone who can reach the API can read page data and make requests to services reachable from the container, including through its proxy. Do not use personal logged-in profiles, mount credentials, or share this API with untrusted tenants. Loopback blocks direct remote access, but local users/processes can still call the API. Access control belongs to the deployment/network.
 
 ## Tests
 
@@ -100,7 +95,7 @@ Live smoke test on the running deployment (local browser fixture plus ipify egre
 docker compose exec -T companion /app/.venv/bin/python < test_live.py
 ```
 
-Verified against Byparr 3.1.1 (`latest` at testing, digest `sha256:c66fa161187b8fa527bfad7eefa2647ea1c553f77df68cbffd6fe83366d1787b`): original `/v1`, `/load`, `/health`, `/v1` proxy header, offline auth/lifecycle tests, real JavaScript execution, same-context cookies, browser POST, persistent page state, deletion, and proxy egress. These checks do not establish a universal anti-bot success rate.
+Verified against Byparr 3.1.1 (`latest` at testing, digest `sha256:c66fa161187b8fa527bfad7eefa2647ea1c553f77df68cbffd6fe83366d1787b`): original `/v1`, `/load`, `/health`, `/v1` proxy header, offline unauthenticated CRUD/lifecycle tests, real JavaScript execution, same-context cookies, browser POST, persistent page state, deletion, and proxy egress. These checks do not establish a universal anti-bot success rate.
 
 ## License
 

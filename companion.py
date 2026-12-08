@@ -1,11 +1,11 @@
-"""Minimal authenticated session API for Byparr's get_browser().
+"""Minimal local session API for Byparr's get_browser().
 
 Security boundary: this is a private, trusted-operator API.  ``evaluate`` runs
 arbitrary JavaScript inside the browser; it is not a sandbox and must never be
 exposed to untrusted callers.  Run exactly one worker: sessions are
 process-local.
 
-Environment: COMPANION_TOKEN_FILE, COMPANION_SESSION_TTL (1..86400 seconds),
+Environment: COMPANION_SESSION_TTL (1..86400 seconds),
 COMPANION_MAX_SESSIONS (1..16).
 """
 
@@ -18,12 +18,11 @@ import os
 import secrets
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from pathlib import Path
 from time import monotonic
 from typing import Any, AsyncGenerator, Callable
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -35,8 +34,6 @@ MAX_PROXY = 2048
 MAX_WAIT_FOR = 8 * 1024
 MAX_SCRIPT = 64 * 1024
 MAX_ARG = 64 * 1024
-MIN_TOKEN = 32
-DEFAULT_TOKEN_FILE = "/run/secrets/companion_token"
 DEFAULT_TTL = 300.0
 DEFAULT_MAX_SESSIONS = 2
 TTL_MIN, TTL_MAX = 1.0, 86400.0
@@ -362,21 +359,6 @@ class EvaluateRequest(BaseModel):
     timeout_ms: int = Field(default=30000, ge=1, le=120000)
 
 
-def _clean_token(token: str) -> str:
-    token = token.strip()
-    if len(token) < MIN_TOKEN:
-        raise RuntimeError("companion token is missing or too short")
-    return token
-
-
-def _read_token(path: str) -> str:
-    try:
-        value = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        raise RuntimeError("companion token is missing") from None
-    return _clean_token(value)
-
-
 def _env_float(name: str, default: float, low: float, high: float) -> float:
     raw = os.environ.get(name)
     if raw is None:
@@ -480,23 +462,8 @@ def _checked(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _auth(request: Request) -> None:
-    header = request.headers.get("authorization", "")
-    scheme, _, value = header.partition(" ")
-    token = getattr(request.app.state, "token", "")
-    if (
-        not token
-        or scheme.lower() != "bearer"
-        or not secrets.compare_digest(value.encode("utf-8"), token.encode("utf-8"))
-    ):
-        raise HTTPException(
-            401, "unauthorized", headers={"WWW-Authenticate": "Bearer"}
-        )
-
-
 def create_app(
     browser_factory: BrowserFactory | None = None,
-    token: str | None = None,
     ttl: float | None = None,
     max_sessions: int | None = None,
 ) -> FastAPI:
@@ -516,13 +483,9 @@ def create_app(
         )
     elif max_sessions < 1:
         raise RuntimeError("invalid max_sessions")
-    clean_token = _clean_token(token) if token is not None else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-        app.state.token = clean_token or _read_token(
-            os.environ.get("COMPANION_TOKEN_FILE", DEFAULT_TOKEN_FILE)
-        )
         manager = _Manager(factory, float(ttl), int(max_sessions))
         app.state.manager = manager
         await manager.start()
@@ -547,7 +510,7 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    router = APIRouter(prefix="/sessions", dependencies=[Depends(_auth)])
+    router = APIRouter(prefix="/sessions")
 
     @router.post("")
     async def create_session(request: Request) -> dict[str, Any]:

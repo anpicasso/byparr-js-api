@@ -3,18 +3,16 @@ import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 BASE = "http://127.0.0.1:8191"
-TOKEN = Path(os.environ.get("COMPANION_TOKEN_FILE", "/run/secrets/companion_token")).read_text().strip()
 
 
-def call(method, path, body=None, token=TOKEN):
+def call(method, path, body=None):
     request = Request(BASE + path, method=method,
                       data=None if body is None else json.dumps(body).encode(),
-                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+                      headers={"Content-Type": "application/json"})
     with urlopen(request, timeout=150) as response:
         raw = response.read()
         return json.loads(raw) if raw else None
@@ -39,22 +37,17 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 def main():
-    try:
-        call("POST", "/js/sessions", {"url": "https://example.com"}, token="invalid")
-        raise AssertionError("unauthorized request accepted")
-    except HTTPError as error:
-        assert error.code in (401, 403)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     session = None
     try:
         fixture_url = f"http://127.0.0.1:{server.server_port}"
-        vanilla = call("POST", "/v1", {"cmd": "request.get", "url": fixture_url}, token="")
+        vanilla = call("POST", "/v1", {"cmd": "request.get", "url": fixture_url})
         assert vanilla["status"] == "ok" and vanilla["solution"]["status"] == 200, vanilla
         assert "Companion fixture" in vanilla["solution"]["response"]
-        loaded = call("POST", "/load", {"urls": [fixture_url]}, token="")
+        loaded = call("POST", "/load", {"urls": [fixture_url]})
         assert "ready" in loaded[0]["page_content"], loaded
-        assert "version" in call("GET", "/health", token="")
+        assert "version" in call("GET", "/health")
         print("PASS: original /v1, /load and /health without JS credentials")
         session = call("POST", "/js/sessions", {
             "url": f"http://127.0.0.1:{server.server_port}",
@@ -82,7 +75,7 @@ def main():
             raise AssertionError("deleted session usable")
         except HTTPError as error:
             assert error.code == 404
-        print("PASS: auth; real browser readiness, JS, same-context cookies, POST, persistence, delete")
+        print("PASS: no-auth CRUD; real browser readiness, JS, same-context cookies, POST, persistence, delete")
     finally:
         if session:
             call("DELETE", "/js/sessions/" + session["id"])

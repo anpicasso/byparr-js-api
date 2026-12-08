@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import os
-import tempfile
 import time
 import unittest
 from types import SimpleNamespace
@@ -13,8 +12,6 @@ except Exception:  # pragma: no cover - httpx is present in the Byparr image
 
 import companion
 
-TOKEN = "test-token-" + "x" * 24
-AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
 class FakePage:
@@ -78,7 +75,6 @@ def factory_for(pages):
 def make_app(**kwargs):
     pages = []
     kwargs.setdefault("browser_factory", factory_for(pages))
-    kwargs.setdefault("token", TOKEN)
     return companion.create_app(**kwargs), pages
 
 
@@ -91,27 +87,12 @@ def running(**kwargs):
 
 @unittest.skipIf(TestClient is None, "httpx/TestClient not installed")
 class CompanionTests(unittest.TestCase):
-    def test_auth_and_crud(self):
+    def test_unauthenticated_crud(self):
         with running() as (client, pages):
             self.assertEqual(client.get("/health").status_code, 200)
-            self.assertEqual(
-                client.post(
-                    "/sessions", json={"url": "https://example.com"}
-                ).status_code,
-                401,
-            )
-            bad = client.post(
-                "/sessions",
-                json={"url": "https://example.com"},
-                headers={"Authorization": "Bearer wrong"},
-            )
-            self.assertEqual(bad.status_code, 401)
-            self.assertNotIn(TOKEN, bad.text)
-
             made = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(made.status_code, 200)
             data = made.json()
@@ -122,12 +103,11 @@ class CompanionTests(unittest.TestCase):
             evaluated = client.post(
                 f"/sessions/{session_id}/evaluate",
                 json={"script": "arg", "arg": {"x": 1}},
-                headers=AUTH,
             )
             self.assertEqual(evaluated.status_code, 200)
             self.assertEqual(evaluated.json(), {"result": {"x": 1}})
 
-            deleted = client.delete(f"/sessions/{session_id}", headers=AUTH)
+            deleted = client.delete(f"/sessions/{session_id}")
             self.assertEqual(deleted.status_code, 204)
             self.assertTrue(pages[0].closed)
             self.assertEqual(len(pages[0].tasks), 1)
@@ -135,7 +115,6 @@ class CompanionTests(unittest.TestCase):
                 client.post(
                     f"/sessions/{session_id}/evaluate",
                     json={"script": "1"},
-                    headers=AUTH,
                 ).status_code,
                 404,
             )
@@ -149,7 +128,6 @@ class CompanionTests(unittest.TestCase):
                     "proxy": "socks5://proxy.example:1080",
                     "wait_for": "() => true",
                 },
-                headers=AUTH,
             )
             self.assertEqual(made.status_code, 200)
             self.assertEqual(pages[0].proxy, "socks5://proxy.example:1080")
@@ -173,34 +151,32 @@ class CompanionTests(unittest.TestCase):
                 },
             ]
             for payload in bad_payloads:
-                response = client.post("/sessions", json=payload, headers=AUTH)
+                response = client.post("/sessions", json=payload)
                 self.assertEqual(response.status_code, 422, payload)
             self.assertEqual(pages, [])
 
             oversized = client.post(
                 "/sessions",
                 content=b"x" * (companion.MAX_BODY + 1),
-                headers={**AUTH, "Content-Type": "application/json"},
+                headers={"Content-Type": "application/json"},
             )
             self.assertEqual(oversized.status_code, 413)
 
             chunked = client.post(
                 "/sessions",
                 content=iter([b"{" + b"x" * 70000, b"y" * 70000]),
-                headers={**AUTH, "Content-Type": "application/json"},
+                headers={"Content-Type": "application/json"},
             )
             self.assertEqual(chunked.status_code, 413)
 
             made = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             session_id = made.json()["id"]
             too_long = client.post(
                 f"/sessions/{session_id}/evaluate",
                 json={"script": "x" * (companion.MAX_SCRIPT + 1)},
-                headers=AUTH,
             )
             self.assertEqual(too_long.status_code, 422)
             too_big_arg = client.post(
@@ -209,7 +185,6 @@ class CompanionTests(unittest.TestCase):
                     "script": "arg",
                     "arg": "x" * (companion.MAX_ARG + 1),
                 },
-                headers=AUTH,
             )
             self.assertEqual(too_big_arg.status_code, 422)
 
@@ -218,27 +193,24 @@ class CompanionTests(unittest.TestCase):
             first = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(first.status_code, 200)
             second = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(second.status_code, 409)
             self.assertEqual(len(pages), 1)
 
             self.assertEqual(
                 client.delete(
-                    f"/sessions/{first.json()['id']}", headers=AUTH
+                    f"/sessions/{first.json()['id']}"
                 ).status_code,
                 204,
             )
             third = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(third.status_code, 200)
 
@@ -247,7 +219,6 @@ class CompanionTests(unittest.TestCase):
             failed = client.post(
                 "/sessions",
                 json={"url": "https://fail.example"},
-                headers=AUTH,
             )
             self.assertEqual(failed.status_code, 502)
             self.assertNotIn("secret", failed.text)
@@ -256,7 +227,6 @@ class CompanionTests(unittest.TestCase):
             made = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(made.status_code, 200)
 
@@ -269,14 +239,12 @@ class CompanionTests(unittest.TestCase):
                     "wait_for": "never",
                     "timeout_ms": 50,
                 },
-                headers=AUTH,
             )
             self.assertEqual(timed_out.status_code, 504)
             self.assertTrue(pages[0].closed)
             replacement = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(replacement.status_code, 200)
 
@@ -285,13 +253,11 @@ class CompanionTests(unittest.TestCase):
             made = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             session_id = made.json()["id"]
             timed_out = client.post(
                 f"/sessions/{session_id}/evaluate",
                 json={"script": "hang", "timeout_ms": 50},
-                headers=AUTH,
             )
             self.assertEqual(timed_out.status_code, 504)
             self.assertTrue(pages[0].closed)
@@ -299,14 +265,12 @@ class CompanionTests(unittest.TestCase):
                 client.post(
                     f"/sessions/{session_id}/evaluate",
                     json={"script": "1"},
-                    headers=AUTH,
                 ).status_code,
                 404,
             )
             replacement = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(replacement.status_code, 200)
 
@@ -315,14 +279,12 @@ class CompanionTests(unittest.TestCase):
             made = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             session_id = made.json()["id"]
 
             failed = client.post(
                 f"/sessions/{session_id}/evaluate",
                 json={"script": "boom"},
-                headers=AUTH,
             )
             self.assertEqual(failed.status_code, 502)
             self.assertNotIn("secret", failed.text)
@@ -331,14 +293,12 @@ class CompanionTests(unittest.TestCase):
             ok = client.post(
                 f"/sessions/{session_id}/evaluate",
                 json={"script": "ok"},
-                headers=AUTH,
             )
             self.assertEqual(ok.json(), {"result": "ok"})
 
             big = client.post(
                 f"/sessions/{session_id}/evaluate",
                 json={"script": "big"},
-                headers=AUTH,
             )
             self.assertEqual(big.status_code, 413)
             self.assertLess(len(big.content), companion.MAX_RESULT)
@@ -348,7 +308,6 @@ class CompanionTests(unittest.TestCase):
             made = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             session_id = made.json()["id"]
             time.sleep(0.6)
@@ -357,14 +316,12 @@ class CompanionTests(unittest.TestCase):
                 client.post(
                     f"/sessions/{session_id}/evaluate",
                     json={"script": "1"},
-                    headers=AUTH,
                 ).status_code,
                 404,
             )
             replacement = client.post(
                 "/sessions",
                 json={"url": "https://example.com"},
-                headers=AUTH,
             )
             self.assertEqual(replacement.status_code, 200)
             self.assertFalse(pages[1].closed)
@@ -376,11 +333,11 @@ class CompanionTests(unittest.TestCase):
         try:
             os.environ["COMPANION_SESSION_TTL"] = "0"
             with self.assertRaises(RuntimeError):
-                companion.create_app(token=TOKEN)
+                companion.create_app()
             os.environ["COMPANION_SESSION_TTL"] = "300"
             os.environ["COMPANION_MAX_SESSIONS"] = "99"
             with self.assertRaises(RuntimeError):
-                companion.create_app(token=TOKEN)
+                companion.create_app()
         finally:
             if old_ttl is None:
                 os.environ.pop("COMPANION_SESSION_TTL", None)
@@ -391,46 +348,6 @@ class CompanionTests(unittest.TestCase):
             else:
                 os.environ["COMPANION_MAX_SESSIONS"] = old_max
 
-    def test_token_file_and_startup_failures(self):
-        with tempfile.TemporaryDirectory() as directory:
-            token_path = os.path.join(directory, "token")
-            with open(token_path, "w", encoding="utf-8") as handle:
-                handle.write(TOKEN + "\n")
-            old_path = os.environ.get("COMPANION_TOKEN_FILE")
-            os.environ["COMPANION_TOKEN_FILE"] = token_path
-            try:
-                app, _ = make_app(token=None)
-                with TestClient(app) as client:
-                    self.assertEqual(client.get("/health").status_code, 200)
-                    self.assertEqual(
-                        client.post(
-                            "/sessions",
-                            json={"url": "https://example.com"},
-                            headers=AUTH,
-                        ).status_code,
-                        200,
-                    )
-
-                os.environ["COMPANION_TOKEN_FILE"] = os.path.join(
-                    directory, "missing"
-                )
-                app, _ = make_app(token=None)
-                with self.assertRaises(RuntimeError):
-                    with TestClient(app):
-                        pass
-
-                with open(token_path, "w", encoding="utf-8") as handle:
-                    handle.write("short")
-                os.environ["COMPANION_TOKEN_FILE"] = token_path
-                app, _ = make_app(token=None)
-                with self.assertRaises(RuntimeError):
-                    with TestClient(app):
-                        pass
-            finally:
-                if old_path is None:
-                    os.environ.pop("COMPANION_TOKEN_FILE", None)
-                else:
-                    os.environ["COMPANION_TOKEN_FILE"] = old_path
 
 
 if __name__ == "__main__":

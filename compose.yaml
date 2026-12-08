@@ -6,7 +6,6 @@ services:
     entrypoint: ["tini", "-s", "--", "/app/.venv/bin/python", "-m", "uvicorn"]
     command: ["combined:app", "--host", "0.0.0.0", "--port", "8191", "--workers", "1", "--no-access-log"]
     environment:
-      COMPANION_TOKEN_FILE: /run/secrets/companion_token
       COMPANION_SESSION_TTL: "300"
       COMPANION_MAX_SESSIONS: "2"
       TZ: America/Lima
@@ -15,8 +14,6 @@ services:
     volumes:
       - ./companion.py:/app/companion.py:ro
       - ./combined.py:/app/combined.py:ro
-    secrets:
-      - companion_token
     networks:
       - default
       - egress-proxy
@@ -39,9 +36,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-secrets:
-  companion_token:
-    file: ${COMPANION_TOKEN_FILE:-./secrets/token}
 networks:
   egress-proxy:
     external: true

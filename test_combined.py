@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from combined import app, combine
-from test_companion import AUTH, make_app
+from test_companion import make_app
 
 
 class CombinedTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class CombinedTests(unittest.TestCase):
         self.assertIn('get', paths['/health'])
         self.assertTrue(any(getattr(route, 'path', None) == '/js' for route in app.routes))
 
-    def test_mounted_auth_proxy_and_cleanup(self):
+    def test_mounted_no_auth_proxy_and_cleanup(self):
         events = []
 
         @asynccontextmanager
@@ -34,12 +34,12 @@ class CombinedTests(unittest.TestCase):
             self.assertEqual(events, ['start'])
             self.assertEqual(client.get('/js/health').status_code, 200)
             self.assertEqual(client.get('/js/docs').status_code, 200)
-            self.assertEqual(client.post('/js/sessions', json={}).status_code, 401)
-            result = client.post('/js/sessions', headers=AUTH, json={
+            self.assertEqual(client.post('/js/sessions', json={}).status_code, 422)
+            result = client.post('/js/sessions', json={
                 'url': 'https://example.com', 'proxy': 'http://proxy:1055'})
             self.assertEqual(result.status_code, 200, result.text)
             path = '/js/sessions/' + result.json()['id']
-            result = client.post(path + '/evaluate', headers=AUTH,
+            result = client.post(path + '/evaluate',
                                  json={'script': 'arg', 'arg': {'ok': True}})
             self.assertEqual(result.json(), {'result': {'ok': True}})
             self.assertEqual(pages[0].proxy, 'http://proxy:1055')
